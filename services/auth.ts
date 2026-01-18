@@ -4,6 +4,7 @@ export interface AuthUser {
     id: string;
     phone: string;
     nickname: string;
+    avatarUrl?: string;
 }
 
 // 本地存储的 key
@@ -62,6 +63,7 @@ export async function signUp(
                 id: result.id,
                 phone: result.phone,
                 nickname: result.nickname || '用户',
+                avatarUrl: result.avatar_url || undefined,
             };
             storeUser(user);
             return { user, error: null };
@@ -103,6 +105,7 @@ export async function signIn(
                 id: result.id,
                 phone: result.phone,
                 nickname: result.nickname || '用户',
+                avatarUrl: result.avatar_url || undefined,
             };
             storeUser(user);
             return { user, error: null };
@@ -214,6 +217,7 @@ export async function updateProfile(
             ...currentUser,
             nickname: data.nickname || currentUser.nickname,
             phone: data.phone || currentUser.phone,
+            avatarUrl: data.avatar_url || currentUser.avatarUrl,
         });
     }
 
@@ -231,5 +235,37 @@ export function validatePhone(phone: string): { valid: boolean; error: string | 
         return { valid: false, error: '请输入正确的手机号格式' };
     }
     return { valid: true, error: null };
+}
+
+// 修改密码
+export async function updatePassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string
+): Promise<{ success: boolean; error: string | null }> {
+    try {
+        const { data, error } = await supabase.rpc('update_user_password', {
+            p_user_id: userId,
+            p_current_password: currentPassword,
+            p_new_password: newPassword,
+        });
+
+        if (error) {
+            console.error('Update password RPC error:', error);
+            return { success: false, error: '修改失败，请稍后重试' };
+        }
+
+        // 存储过程返回数组
+        const result = Array.isArray(data) ? data[0] : data;
+
+        if (result && !result.success) {
+            return { success: false, error: result.error_message };
+        }
+
+        return { success: true, error: null };
+    } catch (e) {
+        console.error('Update password error:', e);
+        return { success: false, error: '网络错误，请稍后重试' };
+    }
 }
 

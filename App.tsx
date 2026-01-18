@@ -3,18 +3,19 @@ import React, { useState, useMemo, useEffect, createContext, useContext } from '
 import { HashRouter as Router, Routes, Route, Link, useLocation, useNavigate, useParams, Navigate } from 'react-router-dom';
 import { ShoppingCart, Home, List, User, ChevronRight, MapPin, Phone, Clock, Plus, Minus, Trash2, ArrowLeft, LogOut, CheckCircle2, Flame, Megaphone, Truck, Sparkles, Loader2, Edit3, Camera } from 'lucide-react';
 import { Product, CartItem, Address, Order, OrderStatus } from './types';
-import { SHOP_INFO, CATEGORIES } from './constants';
+import { SHOP_INFO } from './constants';
 import { useAuth } from './hooks/useAuth';
-import { useProducts, useProduct } from './hooks/useProducts';
+import { useProducts, useProduct, useCategories } from './hooks/useProducts';
 import { useCart } from './hooks/useCart';
 import { useOrders, useOrder } from './hooks/useOrders';
 import { useAddresses } from './hooks/useAddresses';
-import { validatePhone, updateProfile } from './services/auth';
+import { validatePhone, updateProfile, updatePassword } from './services/auth';
+import { uploadAvatar } from './services/upload';
 
 // --- Context for sharing auth and data state ---
 
 interface AppContextType {
-  user: { id: string; nickname?: string; phone?: string } | null;
+  user: { id: string; nickname?: string; phone?: string; avatarUrl?: string } | null;
   isLoggedIn: boolean;
   cart: CartItem[];
   cartTotal: number;
@@ -324,21 +325,30 @@ const HomePage = () => {
 
 const MenuPage = () => {
   const { cart, updateCart, products, productsLoading } = useAppContext();
-  const [activeCategory, setActiveCategory] = useState(CATEGORIES[0]);
+  const { categories, loading: categoriesLoading } = useCategories();
+  const [activeCategory, setActiveCategory] = useState('');
+
+  // Set initial category when categories are loaded
+  useEffect(() => {
+    if (categories.length > 0 && !activeCategory) {
+      setActiveCategory(categories[0]);
+    }
+  }, [categories, activeCategory]);
 
   const filteredProducts = useMemo(() => {
+    if (!activeCategory) return [];
     // Products already sorted by sales_count descending from backend
     return products.filter(p => p.category === activeCategory || (activeCategory === '特色推荐' && p.price > 10));
   }, [activeCategory, products]);
 
-  if (productsLoading) {
+  if (productsLoading || categoriesLoading) {
     return <LoadingSpinner message="加载菜单中..." />;
   }
 
   return (
     <div className="flex h-[calc(100vh-64px)] overflow-hidden bg-white">
       <div className="w-24 bg-gray-50 flex-shrink-0 overflow-y-auto pb-20">
-        {CATEGORIES.map(cat => (
+        {categories.map(cat => (
           <button
             key={cat}
             onClick={() => setActiveCategory(cat)}
@@ -419,8 +429,8 @@ const MenuPage = () => {
                           onClick={() => !product.isSoldOut && updateCart(product, 1)}
                           disabled={product.isSoldOut}
                           className={`w-7 h-7 flex items-center justify-center rounded-full shadow-md transition-all ${product.isSoldOut
-                              ? 'bg-gray-200 text-gray-400'
-                              : 'bg-gradient-to-br from-orange-400 to-orange-600 text-white hover:from-orange-500 hover:to-orange-700 active:scale-95'
+                            ? 'bg-gray-200 text-gray-400'
+                            : 'bg-gradient-to-br from-orange-400 to-orange-600 text-white hover:from-orange-500 hover:to-orange-700 active:scale-95'
                             }`}
                         >
                           <Plus size={14} />
@@ -795,8 +805,12 @@ const ProfilePage = () => {
         >
           <Edit3 size={16} className="text-gray-500" />
         </button>
-        <div className="w-20 h-20 bg-orange-100 rounded-3xl flex items-center justify-center text-orange-500 mb-4">
-          <User size={40} />
+        <div className="w-20 h-20 rounded-3xl flex items-center justify-center text-orange-500 mb-4 overflow-hidden bg-orange-100">
+          {user?.avatarUrl ? (
+            <img src={user.avatarUrl} alt="头像" className="w-full h-full object-cover" />
+          ) : (
+            <User size={40} />
+          )}
         </div>
         <h2 className="text-xl font-bold text-gray-800">{user?.nickname || '美食达人'}</h2>
         <p className="text-sm text-gray-400 mt-1">{user?.phone || '138****8888'}</p>
@@ -839,18 +853,56 @@ const ProfileEditPage = () => {
   const auth = useAuth();
   const [nickname, setNickname] = useState(auth.user?.nickname || '');
   const [phone, setPhone] = useState(auth.user?.phone || '');
-  const [avatarUrl, setAvatarUrl] = useState('');
+  const [avatarUrl, setAvatarUrl] = useState(auth.user?.avatarUrl || '');
+  const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [loading, setLoading] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
+
+  // 密码修改状态
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordError, setPasswordError] = useState('');
+  const [passwordSuccess, setPasswordSuccess] = useState('');
+  const [passwordLoading, setPasswordLoading] = useState(false);
 
   // 更新本地状态当用户变化时
   useEffect(() => {
     if (auth.user) {
       setNickname(auth.user.nickname || '');
       setPhone(auth.user.phone || '');
+      setAvatarUrl(auth.user.avatarUrl || '');
     }
   }, [auth.user]);
+
+  // 处理头像文件选择
+  const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    // 显示预览
+    const reader = new FileReader();
+    reader.onload = () => setAvatarPreview(reader.result as string);
+    reader.readAsDataURL(file);
+
+    // 上传到 Supabase Storage
+    setUploadingAvatar(true);
+    setError('');
+
+    const result = await uploadAvatar(auth.user!.id, file);
+
+    if (result.error) {
+      setError(result.error);
+      setAvatarPreview(null);
+    } else if (result.url) {
+      setAvatarUrl(result.url);
+    }
+
+    setUploadingAvatar(false);
+  };
 
   const handleSave = async () => {
     if (!nickname.trim()) {
@@ -878,7 +930,7 @@ const ProfileEditPage = () => {
     if (phone !== auth.user?.phone) {
       updateData.phone = phone;
     }
-    if (avatarUrl && avatarUrl !== auth.user?.phone) {
+    if (avatarUrl && avatarUrl !== auth.user?.avatarUrl) {
       updateData.avatar_url = avatarUrl;
     }
 
@@ -903,6 +955,43 @@ const ProfileEditPage = () => {
     setLoading(false);
   };
 
+  const handlePasswordChange = async () => {
+    setPasswordError('');
+    setPasswordSuccess('');
+
+    if (!currentPassword) {
+      setPasswordError('请输入当前密码');
+      return;
+    }
+    if (!newPassword) {
+      setPasswordError('请输入新密码');
+      return;
+    }
+    if (newPassword.length < 6) {
+      setPasswordError('新密码至少需要6位');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError('两次输入的新密码不一致');
+      return;
+    }
+
+    setPasswordLoading(true);
+
+    const result = await updatePassword(auth.user!.id, currentPassword, newPassword);
+
+    if (result.success) {
+      setPasswordSuccess('密码修改成功！');
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+    } else {
+      setPasswordError(result.error || '修改失败');
+    }
+
+    setPasswordLoading(false);
+  };
+
   return (
     <div className="p-4 pb-24 min-h-screen bg-gray-50">
       <div className="flex items-center mb-6">
@@ -914,19 +1003,38 @@ const ProfileEditPage = () => {
 
       {/* 头像编辑区域 */}
       <div className="bg-white p-6 rounded-3xl shadow-sm mb-4 flex flex-col items-center">
-        <div className="relative">
-          <div className="w-24 h-24 bg-orange-100 rounded-3xl flex items-center justify-center text-orange-500">
-            <User size={48} />
+        <input
+          type="file"
+          ref={fileInputRef}
+          onChange={handleAvatarChange}
+          accept="image/jpeg,image/png,image/gif,image/webp"
+          className="hidden"
+        />
+        <div
+          className="relative cursor-pointer"
+          onClick={() => !uploadingAvatar && fileInputRef.current?.click()}
+        >
+          <div className="w-24 h-24 bg-orange-100 rounded-3xl flex items-center justify-center text-orange-500 overflow-hidden">
+            {uploadingAvatar ? (
+              <Loader2 size={32} className="animate-spin" />
+            ) : avatarPreview || avatarUrl ? (
+              <img src={avatarPreview || avatarUrl} alt="头像" className="w-full h-full object-cover" />
+            ) : (
+              <User size={48} />
+            )}
           </div>
           <div className="absolute -bottom-1 -right-1 w-8 h-8 bg-orange-500 rounded-full flex items-center justify-center text-white shadow-lg">
             <Camera size={16} />
           </div>
         </div>
-        <p className="text-xs text-gray-400 mt-3">点击更换头像（功能开发中）</p>
+        <p className="text-xs text-gray-400 mt-3">
+          {uploadingAvatar ? '上传中...' : '点击更换头像'}
+        </p>
       </div>
 
-      {/* 表单 */}
-      <div className="bg-white p-6 rounded-3xl shadow-sm space-y-4">
+      {/* 基本信息表单 */}
+      <div className="bg-white p-6 rounded-3xl shadow-sm space-y-4 mb-4">
+        <h3 className="text-sm font-bold text-gray-500">基本信息</h3>
         {error && (
           <div className="p-3 bg-red-50 text-red-500 text-sm rounded-xl text-center">
             {error}
@@ -958,16 +1066,69 @@ const ProfileEditPage = () => {
           />
           <p className="text-xs text-gray-400 mt-1">修改手机号后需要重新登录</p>
         </div>
-      </div>
 
-      {/* 保存按钮 */}
-      <div className="fixed bottom-0 left-0 right-0 p-4 bg-white border-t safe-bottom lg:max-w-md lg:mx-auto z-[60]">
         <button
           onClick={handleSave}
           disabled={loading}
-          className="w-full py-4 bg-orange-500 text-white font-bold rounded-2xl shadow-xl shadow-orange-100 active:scale-95 transition-transform disabled:opacity-50 flex items-center justify-center"
+          className="w-full py-3 bg-orange-500 text-white font-bold rounded-xl active:scale-95 transition-transform disabled:opacity-50 flex items-center justify-center"
         >
-          {loading ? <Loader2 className="animate-spin" size={20} /> : '保存修改'}
+          {loading ? <Loader2 className="animate-spin" size={20} /> : '保存基本信息'}
+        </button>
+      </div>
+
+      {/* 修改密码表单 */}
+      <div className="bg-white p-6 rounded-3xl shadow-sm space-y-4">
+        <h3 className="text-sm font-bold text-gray-500">修改密码</h3>
+        {passwordError && (
+          <div className="p-3 bg-red-50 text-red-500 text-sm rounded-xl text-center">
+            {passwordError}
+          </div>
+        )}
+        {passwordSuccess && (
+          <div className="p-3 bg-green-50 text-green-600 text-sm rounded-xl text-center">
+            {passwordSuccess}
+          </div>
+        )}
+
+        <div>
+          <label className="text-xs text-gray-400 font-bold uppercase tracking-widest">当前密码</label>
+          <input
+            type="password"
+            className="w-full mt-2 p-4 bg-gray-50 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-orange-200"
+            placeholder="请输入当前密码"
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+          />
+        </div>
+
+        <div>
+          <label className="text-xs text-gray-400 font-bold uppercase tracking-widest">新密码</label>
+          <input
+            type="password"
+            className="w-full mt-2 p-4 bg-gray-50 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-orange-200"
+            placeholder="请输入新密码（至少6位）"
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+          />
+        </div>
+
+        <div>
+          <label className="text-xs text-gray-400 font-bold uppercase tracking-widest">确认新密码</label>
+          <input
+            type="password"
+            className="w-full mt-2 p-4 bg-gray-50 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-orange-200"
+            placeholder="请再次输入新密码"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+          />
+        </div>
+
+        <button
+          onClick={handlePasswordChange}
+          disabled={passwordLoading}
+          className="w-full py-3 bg-gray-800 text-white font-bold rounded-xl active:scale-95 transition-transform disabled:opacity-50 flex items-center justify-center"
+        >
+          {passwordLoading ? <Loader2 className="animate-spin" size={20} /> : '修改密码'}
         </button>
       </div>
     </div>

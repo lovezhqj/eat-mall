@@ -258,3 +258,212 @@ BEGIN
   WHERE id = product_id;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
+
+-- ============================================
+-- 12. 管理员表
+-- ============================================
+CREATE TABLE IF NOT EXISTS public.admins (
+  id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
+  username TEXT UNIQUE NOT NULL,
+  password TEXT NOT NULL,  -- 使用 crypt() 加密存储
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- RLS for admins
+ALTER TABLE public.admins ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Admins are accessible" ON public.admins
+  FOR ALL USING (true);
+
+-- 插入默认管理员 (admin / admin8888)
+INSERT INTO public.admins (username, password) 
+VALUES ('admin', public.hash_password('admin8888'))
+ON CONFLICT (username) DO NOTHING;
+
+-- ============================================
+-- 13. 管理员登录存储过程
+-- ============================================
+CREATE OR REPLACE FUNCTION public.login_admin(
+  p_username TEXT,
+  p_password TEXT
+)
+RETURNS TABLE(
+  id UUID,
+  username TEXT,
+  error_message TEXT
+) AS $$
+DECLARE
+  v_admin RECORD;
+BEGIN
+  -- 查找管理员
+  SELECT admins.id, admins.username, admins.password 
+  INTO v_admin 
+  FROM public.admins 
+  WHERE admins.username = p_username;
+  
+  IF v_admin IS NULL THEN
+    RETURN QUERY SELECT NULL::UUID, NULL::TEXT, '用户名不存在'::TEXT;
+    RETURN;
+  END IF;
+  
+  -- 验证密码
+  IF NOT public.verify_password(p_password, v_admin.password) THEN
+    RETURN QUERY SELECT NULL::UUID, NULL::TEXT, '密码错误'::TEXT;
+    RETURN;
+  END IF;
+  
+  RETURN QUERY SELECT v_admin.id, v_admin.username, NULL::TEXT;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+-- ============================================
+-- 14. 管理员修改密码存储过程
+-- ============================================
+CREATE OR REPLACE FUNCTION public.update_admin_password(
+  p_admin_id UUID,
+  p_current_password TEXT,
+  p_new_password TEXT,
+  p_new_username TEXT DEFAULT NULL
+)
+RETURNS TABLE(
+  success BOOLEAN,
+  error_message TEXT
+) AS $$
+DECLARE
+  v_admin RECORD;
+BEGIN
+  -- 查找管理员
+  SELECT admins.id, admins.password 
+  INTO v_admin 
+  FROM public.admins 
+  WHERE admins.id = p_admin_id;
+  
+  IF v_admin IS NULL THEN
+    RETURN QUERY SELECT FALSE, '管理员不存在'::TEXT;
+    RETURN;
+  END IF;
+  
+  -- 验证当前密码
+  IF NOT public.verify_password(p_current_password, v_admin.password) THEN
+    RETURN QUERY SELECT FALSE, '当前密码错误'::TEXT;
+    RETURN;
+  END IF;
+  
+  -- 如果提供了新用户名，检查是否已存在
+  IF p_new_username IS NOT NULL AND p_new_username != '' THEN
+    IF EXISTS (SELECT 1 FROM public.admins WHERE admins.username = p_new_username AND admins.id != p_admin_id) THEN
+      RETURN QUERY SELECT FALSE, '用户名已存在'::TEXT;
+      RETURN;
+    END IF;
+    
+    -- 更新用户名和密码
+    UPDATE public.admins 
+    SET username = p_new_username,
+        password = public.hash_password(p_new_password),
+        updated_at = NOW()
+    WHERE id = p_admin_id;
+  ELSE
+    -- 只更新密码
+    UPDATE public.admins 
+    SET password = public.hash_password(p_new_password),
+        updated_at = NOW()
+    WHERE id = p_admin_id;
+  END IF;
+  
+  RETURN QUERY SELECT TRUE, NULL::TEXT;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+-- ============================================
+-- 15. 用户密码修改存储过程
+-- ============================================
+CREATE OR REPLACE FUNCTION public.update_user_password(
+  p_user_id UUID,
+  p_current_password TEXT,
+  p_new_password TEXT
+)
+RETURNS TABLE(
+  success BOOLEAN,
+  error_message TEXT
+) AS $$
+DECLARE
+  v_user RECORD;
+BEGIN
+  -- 查找用户
+  SELECT profiles.id, profiles.password 
+  INTO v_user 
+  FROM public.profiles 
+  WHERE profiles.id = p_user_id;
+  
+  IF v_user IS NULL THEN
+    RETURN QUERY SELECT FALSE, '用户不存在'::TEXT;
+    RETURN;
+  END IF;
+  
+  -- 验证当前密码
+  IF NOT public.verify_password(p_current_password, v_user.password) THEN
+    RETURN QUERY SELECT FALSE, '当前密码错误'::TEXT;
+    RETURN;
+  END IF;
+  
+  -- 更新密码
+  UPDATE public.profiles 
+  SET password = public.hash_password(p_new_password),
+      updated_at = NOW()
+  WHERE id = p_user_id;
+  
+  RETURN QUERY SELECT TRUE, NULL::TEXT;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+-- ============================================
+-- 16. Storage Bucket RLS Policies (avatars)
+-- ============================================
+-- 请在 Supabase Dashboard > SQL Editor 中执行以下脚本
+-- 为 avatars bucket 创建 RLS 策略
+
+-- 允许任何人上传文件到 avatars bucket
+CREATE POLICY "Allow public uploads to avatars"
+ON storage.objects FOR INSERT
+WITH CHECK (bucket_id = 'avatars');
+
+-- 允许任何人更新 avatars bucket 中的文件
+CREATE POLICY "Allow public updates to avatars"
+ON storage.objects FOR UPDATE
+USING (bucket_id = 'avatars');
+
+-- 允许任何人读取 avatars bucket 中的文件
+CREATE POLICY "Allow public reads from avatars"
+ON storage.objects FOR SELECT
+USING (bucket_id = 'avatars');
+
+-- 允许任何人删除 avatars bucket 中的文件
+CREATE POLICY "Allow public deletes from avatars"
+ON storage.objects FOR DELETE
+USING (bucket_id = 'avatars');
+
+-- ============================================
+-- 17. Storage Bucket RLS Policies (products)
+-- ============================================
+-- 为 products bucket 创建 RLS 策略
+
+-- 允许任何人上传文件到 products bucket
+CREATE POLICY "Allow public uploads to products"
+ON storage.objects FOR INSERT
+WITH CHECK (bucket_id = 'products');
+
+-- 允许任何人更新 products bucket 中的文件
+CREATE POLICY "Allow public updates to products"
+ON storage.objects FOR UPDATE
+USING (bucket_id = 'products');
+
+-- 允许任何人读取 products bucket 中的文件
+CREATE POLICY "Allow public reads from products"
+ON storage.objects FOR SELECT
+USING (bucket_id = 'products');
+
+-- 允许任何人删除 products bucket 中的文件
+CREATE POLICY "Allow public deletes from products"
+ON storage.objects FOR DELETE
+USING (bucket_id = 'products');

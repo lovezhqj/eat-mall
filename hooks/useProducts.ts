@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Product } from '../types';
-import { getProducts, getProductById, getProductsByCategory } from '../services/products';
+import { getProducts, getProductById, getProductsByCategory, getCategories } from '../services/products';
 
 export function useProducts() {
     const [products, setProducts] = useState<Product[]>([]);
@@ -51,6 +51,24 @@ export function useProducts() {
         refresh: loadProducts,
         loadByCategory,
     };
+}
+
+export function useCategories() {
+    const [categories, setCategories] = useState<string[]>([]);
+    const [loading, setLoading] = useState(true);
+
+    useEffect(() => {
+        const loadCategories = async () => {
+            const result = await getCategories();
+            if (!result.error) {
+                setCategories(result.categories);
+            }
+            setLoading(false);
+        };
+        loadCategories();
+    }, []);
+
+    return { categories, loading };
 }
 
 export function useProduct(productId: string | undefined) {
